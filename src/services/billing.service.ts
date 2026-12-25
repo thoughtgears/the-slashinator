@@ -20,6 +20,15 @@ const GrpcStatus = {
 
 const PERMANENT_GRPC_CODES: readonly number[] = Object.values(GrpcStatus);
 
+// p-retry rethrows AbortError.originalError, not the AbortError, so callers
+// need their own class to tell a permanent failure from an exhausted retry.
+export class PermanentBillingError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PermanentBillingError';
+  }
+}
+
 export const checkBillingStatus = async (
   projectName: string,
 ): Promise<boolean | null | undefined> => {
@@ -35,7 +44,9 @@ export const checkBillingStatus = async (
         const error = err as {code?: number; message?: string};
         if (error.code && PERMANENT_GRPC_CODES.includes(error.code)) {
           console.error(`Permanent error checking billing: ${error.message}`);
-          throw new AbortError(error.message || 'Unknown error');
+          throw new AbortError(
+            new PermanentBillingError(error.message || 'Unknown error'),
+          );
         }
         console.warn(`Transient error, will retry: ${error.message}`);
         throw err;
@@ -70,7 +81,9 @@ export const disableBilling = async (projectName: string): Promise<void> => {
         const error = err as {code?: number; message?: string};
         if (error.code && PERMANENT_GRPC_CODES.includes(error.code)) {
           console.error(`Permanent error disabling billing: ${error.message}`);
-          throw new AbortError(error.message || 'Unknown error');
+          throw new AbortError(
+            new PermanentBillingError(error.message || 'Unknown error'),
+          );
         }
         console.warn(`Transient error, will retry: ${error.message}`);
         throw err;

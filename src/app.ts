@@ -7,8 +7,20 @@ import {
 import {
   checkBillingStatus,
   disableBilling,
+  PermanentBillingError,
 } from './services/billing.service';
 import type {PubSubMessage} from './schemas/budgetAlert.schema';
+import {ZodError} from 'zod';
+
+// The function is deployed with --retry, so any throw makes Pub/Sub redeliver
+// the message with backoff (10s to 600s) for as long as the Eventarc
+// subscription keeps it: 24 hours for the one `npm run deploy` creates.
+// A message that cannot be parsed, or a permanent API error, will fail the
+// same way on every attempt: log it at error level and return instead.
+const isNonRetriable = (err: unknown): boolean =>
+  err instanceof ZodError ||
+  err instanceof SyntaxError ||
+  err instanceof PermanentBillingError;
 
 ff.cloudEvent<PubSubMessage>('slashinator', async (event: CloudEvent<PubSubMessage>) => {
   const startTime = Date.now();
@@ -74,7 +86,11 @@ ff.cloudEvent<PubSubMessage>('slashinator', async (event: CloudEvent<PubSubMessa
     console.error(`[${messageId}] Error processing alert:`, {
       error: error.message,
       stack: error.stack,
+      retriable: !isNonRetriable(err),
     });
+    if (isNonRetriable(err)) {
+      return;
+    }
     throw error;
   }
 });

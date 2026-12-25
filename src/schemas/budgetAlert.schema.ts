@@ -17,7 +17,10 @@ export const BudgetAlertSchema = z.object({
   costIntervalStart: z.string(),
   budgetAmount: z.number().positive('Budget amount must be positive'),
   budgetAmountType: z.string(),
-  alertThresholdExceeded: z.number(),
+  // Google omits both keys until a threshold is crossed, and sends a status
+  // notification several times a day regardless, so most messages lack them.
+  alertThresholdExceeded: z.number().optional(),
+  forecastThresholdExceeded: z.number().optional(),
   currencyCode: z.string().length(3),
 });
 
