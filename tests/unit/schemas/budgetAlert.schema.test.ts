@@ -59,6 +59,18 @@ describe('BudgetAlertSchema', () => {
 
     expect(result.success).toBe(false);
   });
+
+  it('accepts a budget alert with no threshold keys (nothing crossed yet)', () => {
+    const result = BudgetAlertSchema.safeParse({
+      budgetDisplayName: 'test-project-alert',
+      costAmount: 3.12,
+      costIntervalStart: '2026-12-01T08:00:00Z',
+      budgetAmount: 10.0,
+      budgetAmountType: 'SPECIFIED_AMOUNT',
+      currencyCode: 'GBP',
+    });
+    expect(result.success).toBe(true);
+  });
 });
 
 describe('PubSubMessageSchema', () => {

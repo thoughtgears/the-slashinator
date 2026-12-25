@@ -30,10 +30,29 @@ vi.mock('@google-cloud/billing', () => ({
 // app.ts's own branches (the two guards and the outer try/catch), so a
 // single attempt keeps them fast without losing anything they're meant to
 // cover.
-vi.mock('p-retry', () => ({
-  default: vi.fn((fn: () => unknown) => fn()),
-  AbortError: class AbortError extends Error {},
-}));
+vi.mock('p-retry', () => {
+  // Same contract as the real p-retry: an AbortError stops the loop and the
+  // caller receives its originalError, not the AbortError itself.
+  class AbortError extends Error {
+    originalError: Error;
+    constructor(cause: Error | string) {
+      super(typeof cause === 'string' ? cause : cause.message);
+      this.originalError =
+        typeof cause === 'string' ? new Error(cause) : cause;
+    }
+  }
+  return {
+    default: vi.fn(async (fn: () => unknown) => {
+      try {
+        return await fn();
+      } catch (err) {
+        if (err instanceof AbortError) throw err.originalError;
+        throw err;
+      }
+    }),
+    AbortError,
+  };
+});
 
 await import('../../src/app');
 const {getFunction} = await import('@google-cloud/functions-framework/testing');
@@ -180,7 +199,7 @@ describe('slashinator handler (src/app.ts)', () => {
     await expect(handler(event)).rejects.toThrow();
   });
 
-  it('propagates a permanent AbortError from disableBilling without retrying', async () => {
+  it('logs a permanent error from disableBilling and returns, so Pub/Sub does not redeliver', async () => {
     mockUpdateProjectBillingInfo.mockRejectedValue({
       code: 7, // PERMISSION_DENIED - permanent
       message: 'permission denied',
@@ -190,8 +209,33 @@ describe('slashinator handler (src/app.ts)', () => {
       budgetAmount: 1500,
     });
 
-    await expect(handler(event)).rejects.toThrow();
+    await expect(handler(event)).resolves.toBeUndefined();
     expect(mockUpdateProjectBillingInfo).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('Error processing alert'),
+      expect.objectContaining({retriable: false}),
+    );
+  });
+
+  it('accepts a real status notification that has crossed no threshold yet', async () => {
+    // Google sends these several times a day. Until a threshold is crossed
+    // the payload has no alertThresholdExceeded or forecastThresholdExceeded
+    // key: https://cloud.google.com/billing/docs/how-to/budgets-programmatic-notifications
+    const event = createBillingAlertEvent();
+    event.data!.message.data = Buffer.from(
+      JSON.stringify({
+        budgetDisplayName: 'test-project-alert',
+        costAmount: 3.12,
+        costIntervalStart: '2026-12-01T08:00:00Z',
+        budgetAmount: 10.0,
+        budgetAmountType: 'SPECIFIED_AMOUNT',
+        currencyCode: 'GBP',
+      }),
+    ).toString('base64');
+
+    await expect(handler(event)).resolves.toBeUndefined();
+    expect(console.error).not.toHaveBeenCalled();
+    expect(mockUpdateProjectBillingInfo).not.toHaveBeenCalled();
   });
 
   it('falls back to default log values when messageId/deliveryAttempt are falsy', async () => {
@@ -211,7 +255,7 @@ describe('slashinator handler (src/app.ts)', () => {
     expect(mockUpdateProjectBillingInfo).toHaveBeenCalled();
   });
 
-  it('rejects invalid event data before ever touching the billing API', async () => {
+  it('drops invalid event data without retrying and without touching the billing API', async () => {
     const invalidEvent = createBillingAlertEvent();
     invalidEvent.data = {
       message: {
@@ -223,7 +267,13 @@ describe('slashinator handler (src/app.ts)', () => {
       deliveryAttempt: 1,
     };
 
-    await expect(handler(invalidEvent)).rejects.toThrow();
+    // Unparseable data fails the same way on every delivery: log and return
+    // rather than throw, or --retry redelivers it for the whole retry window.
+    await expect(handler(invalidEvent)).resolves.toBeUndefined();
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('Error processing alert'),
+      expect.objectContaining({retriable: false}),
+    );
     expect(mockGetProjectBillingInfo).not.toHaveBeenCalled();
     expect(mockUpdateProjectBillingInfo).not.toHaveBeenCalled();
   });
